@@ -5,7 +5,16 @@ const cors = require("cors");
 const { Telegraf, Markup } = require("telegraf");
 
 const app = express();
-app.use(cors());
+app.use(
+  cors({
+    origin: [
+      "https://barber-flow-template.netlify.app",
+      "http://localhost:5173",
+    ], // Замени на свой URL Netlify
+    methods: ["POST", "GET"],
+    credentials: true,
+  }),
+);
 app.use(express.json());
 
 // MongoDB Connection
@@ -37,7 +46,6 @@ app.post("/api/book", async (req, res) => {
       service,
     });
 
-    // Telegram Notification (English for Global Clients)
     await bot.telegram.sendMessage(
       process.env.ADMIN_TG_ID,
       `✂️ *New Booking Request!*\n\n👤 Name: ${name}\n📞 Phone: ${phone}\n🔥 Service: ${service}`,
