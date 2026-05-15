@@ -10,7 +10,7 @@ app.use(
     origin: [
       "https://barber-flow-template.netlify.app",
       "http://localhost:5173",
-    ], // Замени на свой URL Netlify
+    ],
     methods: ["POST", "GET"],
     credentials: true,
   }),
@@ -23,32 +23,40 @@ mongoose
   .then(() => console.log("✅ MongoDB Connected"))
   .catch((err) => console.error("❌ DB Error:", err));
 
-// Appointment Model
+// Appointment Model (Updated with Date and Time)
 const Appointment = mongoose.model(
   "Appointment",
   new mongoose.Schema({
     customerName: String,
     customerPhone: String,
     service: String,
+    date: String,
+    time: String,
     status: { type: String, default: "pending" },
   }),
 );
 
 const bot = new Telegraf(process.env.BOT_TOKEN);
+app.get("/", (req, res) => res.send("Server is awake!"));
 
 // API Endpoint for Booking
 app.post("/api/book", async (req, res) => {
   try {
-    const { name, phone, service } = req.body;
+    const { name, phone, service, date, time } = req.body;
+
+    // Save to Database
     const appointment = await Appointment.create({
       customerName: name,
       customerPhone: phone,
       service,
+      date,
+      time,
     });
 
+    // Send Notification to Telegram
     await bot.telegram.sendMessage(
       process.env.ADMIN_TG_ID,
-      `✂️ *New Booking Request!*\n\n👤 Name: ${name}\n📞 Phone: ${phone}\n🔥 Service: ${service}`,
+      `✂️ *New Booking Request!*\n\n👤 *Name:* ${name}\n📞 *Phone:* ${phone}\n🔥 *Service:* ${service}\n📅 *Date:* ${date}\n⏰ *Time:* ${time}`,
       {
         parse_mode: "Markdown",
         ...Markup.inlineKeyboard([

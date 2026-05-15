@@ -5,6 +5,8 @@ const App = () => {
     name: "",
     phone: "",
     service: "Classic Haircut",
+    date: "",
+    time: "Morning (09:00 - 12:00)",
   });
   const [loading, setLoading] = useState(false);
   const [sent, setSent] = useState(false);
@@ -20,9 +22,10 @@ const App = () => {
         body: JSON.stringify(form),
       });
       if (res.ok) setSent(true);
+      else throw new Error("Server error");
     } catch (err) {
       alert("Connection error. Please try again.");
-      console.log(err);
+      console.error(err);
     } finally {
       setLoading(false);
     }
@@ -98,6 +101,36 @@ const App = () => {
                 </option>
                 <option value="The Royal Combo">
                   The Royal Combo (75 min)
+                </option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs uppercase tracking-widest font-bold text-zinc-500 mb-2 ml-1">
+                Preferred Date
+              </label>
+              <input
+                type="date"
+                required
+                className="w-full bg-zinc-800/50 border border-zinc-700 rounded-xl px-4 py-3 text-zinc-100 outline-none focus:ring-2 focus:ring-amber-500/50 cursor-pointer"
+                onChange={(e) => setForm({ ...form, date: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block text-xs uppercase tracking-widest font-bold text-zinc-500 mb-2 ml-1">
+                Preferred Time
+              </label>
+              <select
+                className="w-full bg-zinc-800/50 border border-zinc-700 rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-amber-500/50 cursor-pointer"
+                onChange={(e) => setForm({ ...form, time: e.target.value })}
+              >
+                <option value="Morning (09:00 - 12:00)">
+                  Morning (09:00 - 12:00)
+                </option>
+                <option value="Afternoon (12:00 - 17:00)">
+                  Afternoon (12:00 - 17:00)
+                </option>
+                <option value="Evening (17:00 - 21:00)">
+                  Evening (17:00 - 21:00)
                 </option>
               </select>
             </div>
