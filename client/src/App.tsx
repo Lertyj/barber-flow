@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { NETLIFY_NICHES } from "./config";
 
 const App = () => {
@@ -17,6 +17,11 @@ const App = () => {
 
   const [loading, setLoading] = useState(false);
   const [sent, setSent] = useState(false);
+
+  useEffect(() => {
+    document.title = `${config.title} | ${config.subtitle}`;
+  }, [config]);
+
   const isServiceValid = config.services.some((s) => s.name === form.service);
   const selectedService = isServiceValid
     ? form.service
