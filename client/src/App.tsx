@@ -1,28 +1,49 @@
 import React, { useState, useEffect } from "react";
 import { NETLIFY_NICHES } from "./config";
+import type { Config } from "./config";
 
-const App = () => {
+// Типы для слотов
+interface Slot {
+  time: string;
+  isBooked: boolean;
+}
+
+// Типы состояния формы
+interface FormData {
+  name: string;
+  phone: string;
+  date: string;
+  telegramUsername: string;
+}
+
+// Тип для тела ошибки от сервера
+interface ApiErrorResponse {
+  errors?: Array<{ msg: string }>;
+  error?: string;
+}
+
+const App: React.FC = () => {
   const queryParams = new URLSearchParams(window.location.search);
   const currentMode = queryParams.get("mode") || "barber";
 
-  const config = NETLIFY_NICHES[currentMode] || NETLIFY_NICHES.barber;
+  const config: Config = NETLIFY_NICHES[currentMode] ?? NETLIFY_NICHES.barber;
 
-  const [form, setForm] = useState({
+  const [form, setForm] = useState<FormData>({
     name: "",
     phone: "",
     date: "",
     telegramUsername: "",
   });
 
-  const [selectedService, setSelectedService] = useState(
+  const [selectedService, setSelectedService] = useState<string>(
     config.services[0]?.name || "",
   );
 
-  const [slots, setSlots] = useState([]);
-  const [selectedExactTime, setSelectedExactTime] = useState("");
-  const [loadingSlots, setLoadingSlots] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [sent, setSent] = useState(false);
+  const [slots, setSlots] = useState<Slot[]>([]);
+  const [selectedExactTime, setSelectedExactTime] = useState<string>("");
+  const [loadingSlots, setLoadingSlots] = useState<boolean>(false);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [sent, setSent] = useState<boolean>(false);
 
   useEffect(() => {
     document.title = `${config.title} | ${config.subtitle}`;
@@ -59,7 +80,7 @@ const App = () => {
     fetchSlots();
   }, [form.date]);
 
-  const handleSubmit = async (e) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedExactTime) {
       alert("Please select an exact time");
@@ -94,17 +115,19 @@ const App = () => {
         setSelectedService(config.services[0]?.name || "");
         setSelectedExactTime("");
       } else {
-        const errorData = await res.json().catch(() => ({}));
+        const errorData: ApiErrorResponse = await res.json().catch(() => ({}));
         let errorMessage = "Server error";
         if (errorData.errors && Array.isArray(errorData.errors)) {
-          errorMessage = errorData.errors.map((e) => e.msg).join(", ");
+          errorMessage = errorData.errors
+            .map((e: { msg: string }) => e.msg)
+            .join(", ");
         } else if (errorData.error) {
           errorMessage = errorData.error;
         }
         throw new Error(errorMessage);
       }
     } catch (err) {
-      alert(`Error: ${err.message}`);
+      alert(`Error: ${(err as Error).message}`);
       console.error(err);
     } finally {
       setLoading(false);
@@ -190,7 +213,6 @@ const App = () => {
                 required
                 type="tel"
                 placeholder="+1 (555) 000-0000"
-                // pattern убран, валидация на сервере
                 className={`w-full ${config.inputStyle} rounded-xl px-4 py-3 outline-none transition-all placeholder:text-zinc-600`}
                 value={form.phone}
                 onChange={(e) => setForm({ ...form, phone: e.target.value })}
@@ -293,7 +315,6 @@ const App = () => {
                 To receive booking notifications directly
               </p>
 
-              {/* НОВЫЙ БЛОК — ССЫЛКА НА БОТА */}
               <div className="mt-4 p-3 rounded-xl bg-emerald-500/5 border border-emerald-500/20 text-center">
                 <p className="text-xs text-zinc-300">
                   🤖 <strong>To receive notifications</strong> about

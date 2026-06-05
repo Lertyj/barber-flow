@@ -13,7 +13,9 @@ export interface NicheConfig {
   services: { name: string; price: number; duration: string }[];
 }
 
-export const NETLIFY_NICHES: Record<string, NicheConfig> = {
+export type Config = NicheConfig;
+
+export const NETLIFY_NICHES: Record<string, Config> = {
   barber: {
     title: "BARBERFLOW",
     subtitle: "Elite Grooming Systems",
