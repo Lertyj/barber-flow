@@ -49,7 +49,7 @@ mongoose
   .then(() => console.log("✅ MongoDB Connected"))
   .catch((err) => console.error("❌ DB Error:", err));
 
-// ------------------- СХЕМЫ БД -------------------
+// ------------------- SCHEMAS -------------------
 const appointmentSchema = new mongoose.Schema(
   {
     customerName: {
@@ -70,12 +70,12 @@ const appointmentSchema = new mongoose.Schema(
       enum: ["pending", "confirmed", "cancelled", "completed"],
     },
     cancellationReason: { type: String, default: "" },
+    reminderSent: { type: Boolean, default: false },
   },
   { timestamps: true },
 );
 const Appointment = mongoose.model("Appointment", appointmentSchema);
 
-// Хранение chat_id пользователей Telegram, которые написали /start
 const telegramUserSchema = new mongoose.Schema({
   username: {
     type: String,
@@ -90,11 +90,10 @@ const telegramUserSchema = new mongoose.Schema({
 });
 const TelegramUser = mongoose.model("TelegramUser", telegramUserSchema);
 
-// Очередь отложенных уведомлений для пользователей, которые ещё не написали /start
 const pendingNotificationSchema = new mongoose.Schema({
   username: { type: String, required: true, lowercase: true, trim: true },
   message: { type: String, required: true },
-  createdAt: { type: Date, default: Date.now, expires: 86400 }, // удалять через 24 часа (опционально)
+  createdAt: { type: Date, default: Date.now, expires: 86400 },
 });
 const PendingNotification = mongoose.model(
   "PendingNotification",
@@ -102,11 +101,8 @@ const PendingNotification = mongoose.model(
 );
 
 const bot = new Telegraf(process.env.BOT_TOKEN);
+const declineProcess = new Map();
 
-// Хранилище для процесса отклонения (предотвращает множественные меню)
-const declineProcess = new Map(); // key: chatId, value: appointmentId
-
-// Автоочистка через 5 минут
 setInterval(() => {
   const now = Date.now();
   for (const [chatId, data] of declineProcess.entries()) {
@@ -116,72 +112,126 @@ setInterval(() => {
   }
 }, 60 * 1000);
 
-// ------------------- ФУНКЦИЯ ОТПРАВКИ ИЛИ СОХРАНЕНИЯ УВЕДОМЛЕНИЯ -------------------
+// ------------------- UTILS -------------------
+function generateGoogleCalendarUrl(apt) {
+  const [year, month, day] = apt.date.split("-");
+  const [hour, minute] = apt.exactTime.split(":");
+  const start = `${year}${month}${day}T${hour}${minute}00`;
+  const endHour = (Number(hour) + 1).toString().padStart(2, "0");
+  const end = `${year}${month}${day}T${endHour}${minute}00`;
+
+  const title = encodeURIComponent(`Barber: ${apt.service}`);
+  const details = encodeURIComponent(
+    `Customer: ${apt.customerName}\nPhone: ${apt.customerPhone}\nService: ${apt.service}`,
+  );
+  const location = encodeURIComponent("Barber Shop");
+  return `https://www.google.com/calendar/render?action=TEMPLATE&text=${title}&dates=${start}/${end}&details=${details}&location=${location}&sf=true&output=xml`;
+}
+
 async function sendOrStoreNotification(username, message) {
   if (!username) return false;
   const cleanUsername = username.replace(/^@/, "").toLowerCase();
   const user = await TelegramUser.findOne({ username: cleanUsername });
-
   if (user && user.chatId) {
     try {
       await bot.telegram.sendMessage(user.chatId, message, {
         parse_mode: "Markdown",
       });
-      console.log(`✅ Уведомление отправлено @${cleanUsername}`);
+      console.log(`✅ Notification sent to @${cleanUsername}`);
       return true;
     } catch (e) {
-      console.error(`❌ Ошибка отправки @${cleanUsername}:`, e.message);
-      // При ошибке (например, пользователь заблокировал бота) тоже сохраняем в очередь
+      console.error(`❌ Error sending to @${cleanUsername}:`, e.message);
       await PendingNotification.create({ username: cleanUsername, message });
       return false;
     }
   } else {
-    // Пользователь ещё не написал /start – сохраняем в очередь
-    console.log(
-      `⏳ Пользователь @${cleanUsername} не зарегистрирован. Сохраняем уведомление в очередь.`,
-    );
+    console.log(`⏳ User @${cleanUsername} not registered. Storing in queue.`);
     await PendingNotification.create({ username: cleanUsername, message });
     return false;
   }
 }
 
-// ------------------- ОБРАБОТЧИК /start (с отправкой накопленных уведомлений) -------------------
+// ------------------- REMINDERS WITH BUTTONS -------------------
+async function sendReminders() {
+  const now = new Date();
+  const appointments = await Appointment.find({
+    status: "confirmed",
+    reminderSent: false,
+    date: { $gte: now.toISOString().split("T")[0] },
+  });
+
+  for (const apt of appointments) {
+    const [year, month, day] = apt.date.split("-");
+    const [hour, minute] = apt.exactTime.split(":");
+    const aptDateTime = new Date(
+      Date.UTC(year, month - 1, day, hour, minute, 0),
+    );
+    const diffMs = aptDateTime - now;
+    const diffMinutes = diffMs / (1000 * 60);
+
+    if (diffMinutes > 55 && diffMinutes < 13005) {
+      const text = `⏰ *Reminder!*\n\nHello ${apt.customerName}, you have an appointment today at ${apt.exactTime}.\nService: ${apt.service}\n\nWe look forward to seeing you!`;
+      const username = apt.telegramUsername?.replace(/^@/, "").toLowerCase();
+      const user = username ? await TelegramUser.findOne({ username }) : null;
+
+      if (user && user.chatId) {
+        await bot.telegram.sendMessage(user.chatId, text, {
+          parse_mode: "Markdown",
+          ...Markup.inlineKeyboard([
+            [
+              Markup.button.callback(
+                "✅ I'll come",
+                `remind_confirm_${apt._id}`,
+              ),
+              Markup.button.callback(
+                "❌ Cancel booking",
+                `remind_cancel_${apt._id}`,
+              ),
+            ],
+          ]),
+        });
+        console.log(`✅ Reminder with buttons sent to @${username}`);
+      } else {
+        await sendOrStoreNotification(apt.telegramUsername, text);
+      }
+      apt.reminderSent = true;
+      await apt.save();
+      console.log(
+        `⏰ Reminder sent for ${apt.customerName} (${apt.date} ${apt.exactTime})`,
+      );
+    }
+  }
+}
+
+// ------------------- /start HANDLER -------------------
 bot.start(async (ctx) => {
   const chatId = ctx.chat.id;
   const username = ctx.from.username;
-
   if (!username) {
     return ctx.reply(
-      "❌ Пожалуйста, установите username в настройках Telegram, чтобы получать уведомления о записях.",
+      "❌ Please set a Telegram username to receive booking notifications.",
     );
   }
-
   try {
-    // Регистрируем пользователя
     await TelegramUser.findOneAndUpdate(
       { username: username.toLowerCase() },
       { chatId, updatedAt: new Date() },
       { upsert: true },
     );
-
-    // Забираем все отложенные уведомления для этого пользователя
     const pending = await PendingNotification.find({
       username: username.toLowerCase(),
     });
     if (pending.length > 0) {
       await ctx.reply(
-        `📬 У вас есть ${pending.length} неотправленных уведомлений. Отправляю...`,
+        `📬 You have ${pending.length} pending notification(s). Sending now...`,
       );
       for (const notif of pending) {
         try {
           await ctx.telegram.sendMessage(chatId, notif.message, {
             parse_mode: "Markdown",
           });
-          console.log(`✅ Отложенное уведомление отправлено @${username}`);
         } catch (e) {
-          console.error(
-            `❌ Ошибка при отправке отложенного уведомления: ${e.message}`,
-          );
+          console.error(`❌ Error sending pending: ${e.message}`);
         }
       }
       await PendingNotification.deleteMany({
@@ -189,16 +239,73 @@ bot.start(async (ctx) => {
       });
     } else {
       await ctx.reply(
-        "✅ Вы успешно зарегистрированы! Теперь вы будете получать уведомления о статусе ваших записей.\n\n💡 Если вы уже сделали бронирование, уведомление придёт автоматически.",
+        "✅ Registered! You'll receive notifications about your bookings.\n\n💡 If you already made a booking, a notification will arrive automatically.",
       );
     }
   } catch (err) {
-    console.error("Start command error:", err);
-    ctx.reply("❌ Произошла ошибка. Пожалуйста, попробуйте позже.");
+    console.error("Start error:", err);
+    ctx.reply("❌ Error. Try again later.");
   }
 });
 
-// ------------------- API: слоты -------------------
+// ------------------- REMINDER BUTTON HANDLERS -------------------
+bot.action(/^remind_confirm_(.+)/, async (ctx) => {
+  const appointmentId = ctx.match[1];
+  await ctx.answerCbQuery().catch(() => {});
+  try {
+    const apt = await Appointment.findById(appointmentId);
+    if (!apt) {
+      await ctx.reply("❌ Appointment not found.");
+      return;
+    }
+    if (apt.status !== "confirmed") {
+      await ctx.reply(
+        `⚠️ Appointment already ${apt.status === "cancelled" ? "cancelled" : "modified"}.`,
+      );
+      return;
+    }
+    await ctx.reply(
+      `✅ Thank you, ${apt.customerName}! See you on ${apt.date} at ${apt.exactTime}.`,
+    );
+  } catch (err) {
+    console.error("Confirm reminder error:", err);
+    await ctx.reply("❌ Error confirming.");
+  }
+});
+
+bot.action(/^remind_cancel_(.+)/, async (ctx) => {
+  const appointmentId = ctx.match[1];
+  await ctx.answerCbQuery().catch(() => {});
+  try {
+    const apt = await Appointment.findById(appointmentId);
+    if (!apt) {
+      await ctx.reply("❌ Appointment not found.");
+      return;
+    }
+    if (apt.status !== "confirmed") {
+      await ctx.reply(
+        `⚠️ Appointment already ${apt.status === "cancelled" ? "cancelled" : "inactive"}.`,
+      );
+      return;
+    }
+    apt.status = "cancelled";
+    apt.cancellationReason = "Cancelled by client via reminder";
+    await apt.save();
+    await ctx.reply(
+      `❌ Your booking on ${apt.date} at ${apt.exactTime} has been cancelled.`,
+    );
+    await bot.telegram.sendMessage(
+      process.env.ADMIN_TG_ID,
+      `❌ *Client cancelled*\n\n👤 ${apt.customerName}\n📅 ${apt.date} ${apt.exactTime}\n✂️ ${apt.service}\n📱 TG: @${apt.telegramUsername}\nReason: reminder button`,
+      { parse_mode: "Markdown" },
+    );
+  } catch (err) {
+    console.error("Cancel reminder error:", err);
+    await ctx.reply("❌ Failed to cancel. Try later.");
+  }
+});
+
+// ------------------- API: SLOTS -------------------
 app.get("/api/slots", async (req, res) => {
   const { date } = req.query;
   if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
@@ -207,8 +314,7 @@ app.get("/api/slots", async (req, res) => {
   try {
     const possibleSlots = [];
     for (let hour = 8; hour <= 19; hour++) {
-      const timeStr = `${hour.toString().padStart(2, "0")}:00`;
-      possibleSlots.push(timeStr);
+      possibleSlots.push(`${hour.toString().padStart(2, "0")}:00`);
     }
     const confirmed = await Appointment.find({
       date,
@@ -227,7 +333,7 @@ app.get("/api/slots", async (req, res) => {
   }
 });
 
-// ------------------- API: бронирование -------------------
+// ------------------- API: BOOK -------------------
 app.post(
   "/api/book",
   [
@@ -264,10 +370,7 @@ app.post(
       });
       await bot.telegram.sendMessage(
         process.env.ADMIN_TG_ID,
-        `✂️ *New Booking Request!*\n\n` +
-          `👤 *Name:* ${name}\n📞 *Phone:* ${phone}\n🔥 *Service:* ${service}\n` +
-          `📅 *Date:* ${date}\n⏰ *Time:* ${exactTime}\n🆔 *ID:* ${appointment._id}\n` +
-          (telegramUsername ? `📱 *TG:* @${telegramUsername}` : ""),
+        `✂️ *New Booking Request!*\n\n👤 *Name:* ${name}\n📞 *Phone:* ${phone}\n🔥 *Service:* ${service}\n📅 *Date:* ${date}\n⏰ *Time:* ${exactTime}\n🆔 *ID:* ${appointment._id}\n${telegramUsername ? `📱 *TG:* @${telegramUsername}` : ""}`,
         {
           parse_mode: "Markdown",
           ...Markup.inlineKeyboard([
@@ -286,7 +389,7 @@ app.post(
   },
 );
 
-// ------------------- CONFIRM -------------------
+// ------------------- CONFIRM (ADMIN) + GOOGLE CALENDAR BUTTON FOR BOTH -------------------
 bot.action(/^c_(.+)/, async (ctx) => {
   const appointmentId = ctx.match[1];
   try {
@@ -308,14 +411,13 @@ bot.action(/^c_(.+)/, async (ctx) => {
     appointment.status = "confirmed";
     await appointment.save();
 
-    // Найти дубликаты
+    // Отклоняем дубликаты на тот же слот
     const duplicates = await Appointment.find({
       _id: { $ne: appointmentId },
       date: appointment.date,
       exactTime: appointment.exactTime,
       status: "pending",
     });
-
     for (const dup of duplicates) {
       dup.status = "cancelled";
       dup.cancellationReason = "Time slot was taken by another client.";
@@ -326,14 +428,48 @@ bot.action(/^c_(.+)/, async (ctx) => {
       }
     }
 
+    // 1. Отправляем клиенту подтверждение + кнопку Google Calendar
     if (
       appointment.telegramUsername &&
       appointment.telegramUsername.trim() !== ""
     ) {
-      const message = `✅ *Appointment Confirmed!*\n\nDear ${appointment.customerName}, your booking on ${appointment.date} at ${appointment.exactTime} is confirmed.\nWe look forward to seeing you.`;
-      await sendOrStoreNotification(appointment.telegramUsername, message);
+      const confirmMessage = `✅ *Appointment Confirmed!*\n\nDear ${appointment.customerName}, your booking on ${appointment.date} at ${appointment.exactTime} is confirmed.\nWe look forward to seeing you.`;
+      const calendarUrl = generateGoogleCalendarUrl(appointment);
+      const user = await TelegramUser.findOne({
+        username: appointment.telegramUsername.toLowerCase(),
+      });
+      if (user && user.chatId) {
+        await bot.telegram.sendMessage(user.chatId, confirmMessage, {
+          parse_mode: "Markdown",
+          ...Markup.inlineKeyboard([
+            Markup.button.url("➕ Add to Google Calendar", calendarUrl),
+          ]),
+        });
+        console.log(
+          `✅ Confirmation + Google Calendar button sent to @${appointment.telegramUsername}`,
+        );
+      } else {
+        await sendOrStoreNotification(
+          appointment.telegramUsername,
+          confirmMessage,
+        );
+      }
     }
 
+    // 2. Отправляем админу кнопку Google Calendar для этой записи
+    const adminCalendarUrl = generateGoogleCalendarUrl(appointment);
+    await bot.telegram.sendMessage(
+      process.env.ADMIN_TG_ID,
+      `📅 *Add to Calendar* for #${appointmentId}\n👤 ${appointment.customerName}\n📅 ${appointment.date} at ${appointment.exactTime}\n✂️ ${appointment.service}`,
+      {
+        parse_mode: "Markdown",
+        ...Markup.inlineKeyboard([
+          Markup.button.url("➕ Add to Google Calendar", adminCalendarUrl),
+        ]),
+      },
+    );
+
+    // Редактируем исходное сообщение админа (убираем кнопки Confirm/Decline)
     await ctx.editMessageText(
       `✅ *Confirmed* #${appointmentId}\n\n👤 ${appointment.customerName}\n📅 ${appointment.date} ${appointment.exactTime}\n\n${duplicates.length} duplicate(s) declined.`,
       { parse_mode: "Markdown" },
@@ -344,24 +480,20 @@ bot.action(/^c_(.+)/, async (ctx) => {
   }
 });
 
-// ------------------- DECLINE (открыть меню причин) -------------------
+// ------------------- DECLINE (ADMIN) -------------------
 bot.action(/^d_(.+)/, async (ctx) => {
   const appointmentId = ctx.match[1];
   const chatId = ctx.chat.id;
-
   if (declineProcess.has(chatId)) {
     await ctx
-      .answerCbQuery({ text: "Меню уже открыто", show_alert: false })
+      .answerCbQuery({ text: "Menu already open", show_alert: false })
       .catch(() => {});
     return;
   }
-
   declineProcess.set(chatId, { appointmentId, createdAt: Date.now() });
-
   try {
     await ctx.answerCbQuery().catch(() => {});
     await ctx.editMessageReplyMarkup({ inline_keyboard: [] }).catch(() => {});
-
     await ctx.reply(
       "Select a reason for declining:",
       Markup.inlineKeyboard([
@@ -383,37 +515,25 @@ bot.action(/^d_(.+)/, async (ctx) => {
             `du_${appointmentId}`,
           ),
         ],
-        [
-          Markup.button.callback(
-            "✏️ Custom reason (type yourself)",
-            `dc_${appointmentId}`,
-          ),
-        ],
+        [Markup.button.callback("✏️ Custom reason", `dc_${appointmentId}`)],
       ]),
     );
   } catch (err) {
     console.error("Decline menu error:", err);
-    await ctx.reply("Failed to open decline menu. Please try again.");
+    await ctx.reply("Failed to open menu. Try again.");
     declineProcess.delete(chatId);
   }
 });
 
-// ------------------- Обработка выбора причины -------------------
-bot.action(/^dt_(.+)/, async (ctx) => {
-  const appointmentId = ctx.match[1];
-  await finalizeDecline(ctx, appointmentId, "Time slot already taken.");
-});
-
-bot.action(/^da_(.+)/, async (ctx) => {
-  const appointmentId = ctx.match[1];
-  await finalizeDecline(ctx, appointmentId, "Please choose another time.");
-});
-
-bot.action(/^du_(.+)/, async (ctx) => {
-  const appointmentId = ctx.match[1];
-  await finalizeDecline(ctx, appointmentId, "Service temporarily unavailable.");
-});
-
+bot.action(/^dt_(.+)/, async (ctx) =>
+  finalizeDecline(ctx, ctx.match[1], "Time slot already taken."),
+);
+bot.action(/^da_(.+)/, async (ctx) =>
+  finalizeDecline(ctx, ctx.match[1], "Please choose another time."),
+);
+bot.action(/^du_(.+)/, async (ctx) =>
+  finalizeDecline(ctx, ctx.match[1], "Service temporarily unavailable."),
+);
 bot.action(/^dc_(.+)/, async (ctx) => {
   const appointmentId = ctx.match[1];
   const chatId = ctx.chat.id;
@@ -422,19 +542,17 @@ bot.action(/^dc_(.+)/, async (ctx) => {
     step.awaitingCustom = true;
     declineProcess.set(chatId, step);
     await ctx.answerCbQuery().catch(() => {});
-    await ctx.reply("✏️ Please type your custom reason as a text message:");
+    await ctx.reply("✏️ Please type your custom reason:");
   } else {
-    await ctx.reply("❌ Session expired, please press Decline again.");
+    await ctx.reply("❌ Session expired. Press Decline again.");
   }
 });
 
-// Обработчик текста для кастомной причины
 bot.on("text", async (ctx) => {
   const chatId = ctx.chat.id;
   const step = declineProcess.get(chatId);
   if (step && step.awaitingCustom) {
-    const reason = ctx.message.text;
-    await finalizeDecline(ctx, step.appointmentId, reason);
+    await finalizeDecline(ctx, step.appointmentId, ctx.message.text);
     declineProcess.delete(chatId);
   }
 });
@@ -451,38 +569,46 @@ async function finalizeDecline(ctx, appointmentId, reason) {
       await ctx.reply(`⚠️ Already processed (status: ${appointment.status}).`);
       return;
     }
-
     appointment.status = "cancelled";
     appointment.cancellationReason = reason;
     await appointment.save();
-
     if (
       appointment.telegramUsername &&
       appointment.telegramUsername.trim() !== ""
     ) {
-      const message = `❌ *Appointment Declined*\n\nHello ${appointment.customerName},\nYour booking on ${appointment.date} at ${appointment.exactTime} has been declined.\nReason: ${reason}\n\nPlease book again with a different time.`;
+      const message = `❌ *Appointment Declined*\n\nHello ${appointment.customerName},\nYour booking on ${appointment.date} at ${appointment.exactTime} has been declined.\nReason: ${reason}\n\nPlease book again.`;
       await sendOrStoreNotification(appointment.telegramUsername, message);
     }
-
     await ctx.reply(
       `✅ Appointment #${appointmentId} declined. Reason: ${reason}`,
     );
-    try {
-      await ctx.telegram.sendMessage(
+    await bot.telegram
+      .sendMessage(
         process.env.ADMIN_TG_ID,
         `❌ *Declined* #${appointmentId}\nReason: ${reason}`,
         { parse_mode: "Markdown" },
-      );
-    } catch (e) {}
+      )
+      .catch(() => {});
   } catch (err) {
     console.error("Decline finalize error:", err);
     await ctx.reply(`❌ Error declining: ${err.message}`);
   }
 }
 
-// ------------------- ЗАПУСК -------------------
-bot.launch().catch((err) => console.error("Bot launch error:", err));
+// ------------------- START REMINDERS & SERVER -------------------
+setInterval(
+  () => sendReminders().catch((err) => console.error("Reminder error:", err)),
+  15 * 60 * 1000,
+);
+setTimeout(
+  () =>
+    sendReminders().catch((err) =>
+      console.error("Initial reminder error:", err),
+    ),
+  5000,
+);
 
+bot.launch().catch((err) => console.error("Bot launch error:", err));
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => console.log(`🚀 Server running on port ${PORT}`));
 
