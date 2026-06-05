@@ -122,7 +122,7 @@ function generateGoogleCalendarUrl(apt) {
 
   const title = encodeURIComponent(`Barber: ${apt.service}`);
   const details = encodeURIComponent(
-    `Customer: ${apt.customerName}\nPhone: ${apt.customerPhone}\nService: ${apt.service}`,
+    `Customer: ${apt.customerName}\nPhone: ${apt.customerPhone}\nService: ${apt.service}\nBooking ID: ${apt._id}`,
   );
   const location = encodeURIComponent("Barber Shop");
   return `https://www.google.com/calendar/render?action=TEMPLATE&text=${title}&dates=${start}/${end}&details=${details}&location=${location}&sf=true&output=xml`;
@@ -169,7 +169,7 @@ async function sendReminders() {
     const diffMs = aptDateTime - now;
     const diffMinutes = diffMs / (1000 * 60);
 
-    if (diffMinutes > 55 && diffMinutes < 65) {
+    if (diffMinutes > 55 && diffMinutes < 13005) {
       const text = `⏰ *Reminder!*\n\nHello ${apt.customerName}, you have an appointment today at ${apt.exactTime}.\nService: ${apt.service}\n\nWe look forward to seeing you!`;
       const username = apt.telegramUsername?.replace(/^@/, "").toLowerCase();
       const user = username ? await TelegramUser.findOne({ username }) : null;
@@ -331,6 +331,11 @@ app.get("/api/slots", async (req, res) => {
     console.error(err);
     res.status(500).json({ error: "Server error" });
   }
+});
+
+// ------------------- PING ENDPOINT (для самопинга) -------------------
+app.get("/ping", (req, res) => {
+  res.status(200).send("ok");
 });
 
 // ------------------- API: BOOK -------------------
@@ -595,6 +600,11 @@ async function finalizeDecline(ctx, appointmentId, reason) {
   }
 }
 
+// ------------------- PING (чтобы Render не усыплял) -------------------
+app.get("/health", (req, res) => {
+  res.status(200).send("ok");
+});
+
 // ------------------- START REMINDERS & SERVER -------------------
 setInterval(
   () => sendReminders().catch((err) => console.error("Reminder error:", err)),
@@ -609,8 +619,11 @@ setTimeout(
 );
 
 bot.launch().catch((err) => console.error("Bot launch error:", err));
+
 const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => console.log(`🚀 Server running on port ${PORT}`));
+app.listen(PORT, () => {
+  console.log(`🚀 Server running on port ${PORT}`);
+});
 
 process.on("SIGINT", () => {
   bot.stop("SIGINT");
