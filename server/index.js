@@ -169,7 +169,7 @@ async function sendReminders() {
     const diffMs = aptDateTime - now;
     const diffMinutes = diffMs / (1000 * 60);
 
-    if (diffMinutes > 55 && diffMinutes < 13005) {
+    if (diffMinutes > 55 && diffMinutes < 65) {
       const text = `⏰ *Reminder!*\n\nHello ${apt.customerName}, you have an appointment today at ${apt.exactTime}.\nService: ${apt.service}\n\nWe look forward to seeing you!`;
       const username = apt.telegramUsername?.replace(/^@/, "").toLowerCase();
       const user = username ? await TelegramUser.findOne({ username }) : null;
