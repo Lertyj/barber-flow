@@ -175,6 +175,14 @@ async function sendReminders() {
       SYSTEM_TIMEZONE,
     );
     const diffMinutes = aptDateTime.diff(now, "minutes");
+    if (diffMinutes < 0) {
+      if (apt.status === "confirmed") {
+        apt.status = "completed";
+        await apt.save();
+        console.log(`📅 #${apt._id} marked as completed (past appointment)`);
+      }
+      continue;
+    }
 
     console.log(
       `📅 #${apt._id} ${apt.date} ${apt.exactTime} → diff = ${diffMinutes.toFixed(1)} min`,
