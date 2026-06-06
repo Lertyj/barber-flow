@@ -1,4 +1,9 @@
 require("dotenv").config();
+const moment = require("moment-timezone");
+
+const SYSTEM_TIMEZONE = process.env.TIMEZONE || "UTC";
+console.log(`🕒 System timezone: ${SYSTEM_TIMEZONE}`);
+
 const express = require("express");
 const mongoose = require("mongoose");
 const cors = require("cors");
@@ -153,24 +158,23 @@ async function sendOrStoreNotification(username, message) {
   }
 }
 
-// ------------------- REMINDERS (24h, 6h, 15min) — ИСПРАВЛЕННАЯ -------------------
+// ------------------- REMINDERS (исправленные с moment-timezone) -------------------
 async function sendReminders() {
-  const now = new Date();
-  console.log(`🕒 Checking reminders at ${now.toISOString()}`);
+  const now = moment.tz(SYSTEM_TIMEZONE);
+  console.log(`🕒 Checking reminders at ${now.format()}`);
 
-  // Все будущие подтверждённые записи (сегодня и позже)
+  const todayStr = now.format("YYYY-MM-DD");
   const appointments = await Appointment.find({
     status: "confirmed",
-    date: { $gte: now.toISOString().split("T")[0] },
+    date: { $gte: todayStr },
   });
 
   for (const apt of appointments) {
-    // Собираем дату и время записи в локальном часовом поясе сервера
-    const [year, month, day] = apt.date.split("-");
-    const [hour, minute] = apt.exactTime.split(":");
-    const aptDateTime = new Date(year, month - 1, day, hour, minute, 0);
-    const diffMs = aptDateTime - now;
-    const diffMinutes = diffMs / (1000 * 60);
+    const aptDateTime = moment.tz(
+      `${apt.date} ${apt.exactTime}`,
+      SYSTEM_TIMEZONE,
+    );
+    const diffMinutes = aptDateTime.diff(now, "minutes");
 
     console.log(
       `📅 #${apt._id} ${apt.date} ${apt.exactTime} → diff = ${diffMinutes.toFixed(1)} min`,
@@ -337,7 +341,7 @@ app.get("/api/slots", async (req, res) => {
   }
   try {
     const possibleSlots = [];
-    for (let hour = 8; hour <= 19; hour++) {
+    for (let hour = 8; hour <= 23; hour++) {
       possibleSlots.push(`${hour.toString().padStart(2, "0")}:00`);
     }
     const confirmed = await Appointment.find({
@@ -357,12 +361,12 @@ app.get("/api/slots", async (req, res) => {
   }
 });
 
-// ------------------- PING ENDPOINT (для самопинга) -------------------
+// ------------------- PING ENDPOINT -------------------
 app.get("/ping", (req, res) => {
   res.status(200).send("ok");
 });
 
-// ------------------- API: BOOK -------------------
+// ------------------- API: BOOK (исправлена проверка даты) -------------------
 app.post(
   "/api/book",
   [
@@ -382,7 +386,7 @@ app.post(
     try {
       const { name, phone, service, date, exactTime, telegramUsername } =
         req.body;
-      const today = new Date().toISOString().split("T")[0];
+      const today = moment.tz(SYSTEM_TIMEZONE).format("YYYY-MM-DD");
       if (date < today) {
         return res
           .status(400)
@@ -624,7 +628,7 @@ async function finalizeDecline(ctx, appointmentId, reason) {
   }
 }
 
-// ------------------- PING (чтобы Render не усыплял) -------------------
+// ------------------- HEALTH (для Render) -------------------
 app.get("/health", (req, res) => {
   res.status(200).send("ok");
 });
