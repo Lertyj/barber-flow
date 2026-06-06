@@ -70,7 +70,9 @@ const appointmentSchema = new mongoose.Schema(
       enum: ["pending", "confirmed", "cancelled", "completed"],
     },
     cancellationReason: { type: String, default: "" },
-    reminderSent: { type: Boolean, default: false },
+    reminder24hSent: { type: Boolean, default: false },
+    reminder6hSent: { type: Boolean, default: false },
+    reminder15minSent: { type: Boolean, default: false },
   },
   { timestamps: true },
 );
@@ -151,31 +153,34 @@ async function sendOrStoreNotification(username, message) {
   }
 }
 
-// ------------------- REMINDERS WITH BUTTONS -------------------
+// ------------------- REMINDERS (24h, 6h, 15min) — ИСПРАВЛЕННАЯ -------------------
 async function sendReminders() {
   const now = new Date();
+  console.log(`🕒 Checking reminders at ${now.toISOString()}`);
+
+  // Все будущие подтверждённые записи (сегодня и позже)
   const appointments = await Appointment.find({
     status: "confirmed",
-    reminderSent: false,
     date: { $gte: now.toISOString().split("T")[0] },
   });
 
   for (const apt of appointments) {
+    // Собираем дату и время записи в локальном часовом поясе сервера
     const [year, month, day] = apt.date.split("-");
     const [hour, minute] = apt.exactTime.split(":");
-    const aptDateTime = new Date(
-      Date.UTC(year, month - 1, day, hour, minute, 0),
-    );
+    const aptDateTime = new Date(year, month - 1, day, hour, minute, 0);
     const diffMs = aptDateTime - now;
     const diffMinutes = diffMs / (1000 * 60);
 
-    if (diffMinutes > 55 && diffMinutes < 13005) {
-      const text = `⏰ *Reminder!*\n\nHello ${apt.customerName}, you have an appointment today at ${apt.exactTime}.\nService: ${apt.service}\n\nWe look forward to seeing you!`;
+    console.log(
+      `📅 #${apt._id} ${apt.date} ${apt.exactTime} → diff = ${diffMinutes.toFixed(1)} min`,
+    );
+
+    async function sendWithButtons(message, type) {
       const username = apt.telegramUsername?.replace(/^@/, "").toLowerCase();
       const user = username ? await TelegramUser.findOne({ username }) : null;
-
       if (user && user.chatId) {
-        await bot.telegram.sendMessage(user.chatId, text, {
+        await bot.telegram.sendMessage(user.chatId, message, {
           parse_mode: "Markdown",
           ...Markup.inlineKeyboard([
             [
@@ -190,15 +195,34 @@ async function sendReminders() {
             ],
           ]),
         });
-        console.log(`✅ Reminder with buttons sent to @${username}`);
+        console.log(
+          `✅ ${type} reminder sent to @${username} for ${apt.date} ${apt.exactTime}`,
+        );
       } else {
-        await sendOrStoreNotification(apt.telegramUsername, text);
+        await sendOrStoreNotification(apt.telegramUsername, message);
       }
-      apt.reminderSent = true;
+    }
+
+    // 24 часа (1440 мин) с допуском ±2 часа (1320–1560)
+    if (!apt.reminder24hSent && diffMinutes >= 1320 && diffMinutes <= 1560) {
+      const message = `⏰ *Reminder (24 hours before)*\n\nHello ${apt.customerName},\nyou have an appointment tomorrow at ${apt.exactTime}.\nService: ${apt.service}\n\nWe look forward to seeing you!`;
+      await sendWithButtons(message, "24h");
+      apt.reminder24hSent = true;
       await apt.save();
-      console.log(
-        `⏰ Reminder sent for ${apt.customerName} (${apt.date} ${apt.exactTime})`,
-      );
+    }
+    // 6 часов (360 мин) с допуском ±1 час (300–420)
+    else if (!apt.reminder6hSent && diffMinutes >= 300 && diffMinutes <= 420) {
+      const message = `⏰ *Reminder (6 hours before)*\n\nHello ${apt.customerName},\nyou have an appointment today at ${apt.exactTime}.\nService: ${apt.service}\n\nWe look forward to seeing you!`;
+      await sendWithButtons(message, "6h");
+      apt.reminder6hSent = true;
+      await apt.save();
+    }
+    // 15 минут с допуском ±10 минут (5–25)
+    else if (!apt.reminder15minSent && diffMinutes >= 5 && diffMinutes <= 25) {
+      const message = `⏰ *Reminder (15 minutes before)*\n\nHello ${apt.customerName},\nyour appointment is in 15 minutes at ${apt.exactTime}.\nService: ${apt.service}\n\nWe look forward to seeing you!`;
+      await sendWithButtons(message, "15min");
+      apt.reminder15minSent = true;
+      await apt.save();
     }
   }
 }
@@ -608,14 +632,15 @@ app.get("/health", (req, res) => {
 // ------------------- START REMINDERS & SERVER -------------------
 setInterval(
   () => sendReminders().catch((err) => console.error("Reminder error:", err)),
-  15 * 60 * 1000,
+  5 * 60 * 1000,
 );
+
 setTimeout(
   () =>
     sendReminders().catch((err) =>
       console.error("Initial reminder error:", err),
     ),
-  5000,
+  10000,
 );
 
 bot.launch().catch((err) => console.error("Bot launch error:", err));
