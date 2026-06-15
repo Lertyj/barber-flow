@@ -10,11 +10,14 @@ import rateLimit from "express-rate-limit";
 import helmet from "helmet";
 import { body, validationResult } from "express-validator";
 import jwt from "jsonwebtoken";
+import bcrypt from "bcryptjs";
 
 const SYSTEM_TIMEZONE = process.env.TIMEZONE || "UTC";
 console.log(`🕒 System timezone: ${SYSTEM_TIMEZONE}`);
 
-const requiredEnv = ["MONGO_URI", "BOT_TOKEN", "ADMIN_TG_ID"];
+const normalizePhone = (p: string) => p.replace(/[^\d]/g, "");
+
+const requiredEnv = ["MONGO_URI", "BOT_TOKEN", "ADMIN_TG_ID", "JWT_SECRET", "ADMIN_PASSWORD"];
 const missingEnv = requiredEnv.filter((key) => !process.env[key]);
 if (missingEnv.length > 0) {
   console.error(`❌ Missing: ${missingEnv.join(", ")}`);
@@ -47,10 +50,22 @@ app.use(express.json());
 
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 50,
-  message: { error: "Too many booking attempts, please try again later." },
+  max: 100,
+  message: { error: "Too many requests, please try again later." },
 });
 app.use("/api/", limiter);
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  message: { error: "Too many authentication attempts, please try again later." },
+});
+
+const bookingLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: { error: "Too many booking attempts, please try again later." },
+});
 
 mongoose
   .connect(process.env.MONGO_URI!)
@@ -119,12 +134,10 @@ const appointmentSchema = new Schema<IAppointment>(
 
 appointmentSchema.post("save", async function(doc) {
   try {
-    const cleanPhone = doc.customerPhone.replace(/[^\d+]/g, "");
-    const rawDigits = doc.customerPhone.replace(/[^\d]/g, "");
-    if (rawDigits) {
-      const regex = new RegExp(rawDigits.split("").join("[^\\d]?"));
+    const cleanPhone = normalizePhone(doc.customerPhone);
+    if (cleanPhone) {
       const appointments = await mongoose.model("Appointment").find({
-        customerPhone: { $regex: regex }
+        customerPhone: cleanPhone
       });
       const completed = appointments.filter((a: any) => a.status === "completed");
       const noShows = appointments.filter((a: any) => a.status === "no_show");
@@ -290,8 +303,40 @@ const otpSchema = new Schema<IOtp>({
 
 const Otp = mongoose.model<IOtp>("Otp", otpSchema);
 
+interface IAdmin extends Document {
+  email: string;
+  password: string;
+  status: "pending" | "approved" | "rejected";
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const adminSchema = new Schema<IAdmin>(
+  {
+    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    password: { type: String, required: true },
+    status: { type: String, enum: ["pending", "approved", "rejected"], default: "pending" },
+  },
+  { timestamps: true }
+);
+
+const Admin = mongoose.model<IAdmin>("Admin", adminSchema);
+
 async function seedData() {
   try {
+    const defaultEmail = "admin123@gmail.com";
+    const existingAdmin = await Admin.findOne({ email: defaultEmail });
+    if (!existingAdmin) {
+      console.log("🌱 Seeding default admin...");
+      const hashedPassword = await bcrypt.hash(process.env.ADMIN_PASSWORD!, 10);
+      await Admin.create({
+        email: defaultEmail,
+        password: hashedPassword,
+        status: "approved",
+      });
+      console.log("🌱 Default admin created.");
+    }
+
     const serviceCount = await Service.countDocuments();
     if (serviceCount === 0) {
       console.log("🌱 Seeding default services...");
@@ -776,6 +821,7 @@ app.get("/ping", (_req: Request, res: Response) => {
 // ------------------- API: BOOK -------------------
 app.post(
   "/api/book",
+  bookingLimiter,
   [
     body("name").trim().isLength({ min: 2, max: 50 }),
     body("phone").matches(/^[+\d\s()\-]{7,20}$/),
@@ -787,7 +833,6 @@ app.post(
     body("masterId").optional().isString().trim(),
   ],
   async (req: Request, res: Response): Promise<void> => {
-    console.log("📨 Request received:", req.body);
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
       res.status(400).json({ errors: errors.array() });
@@ -872,7 +917,7 @@ app.post(
 
       const appointment = await Appointment.create({
         customerName: name,
-        customerPhone: phone,
+        customerPhone: normalizePhone(phone),
         telegramUsername: telegramUsername || "",
         service,
         date,
@@ -1120,15 +1165,51 @@ async function finalizeDecline(ctx: Context, appointmentId: string, reason: stri
   }
 }
 
+// ------------------- BOT ADMIN ACTIONS -------------------
+bot.action(/^approve_adm_(.+)/, async (ctx) => {
+  try {
+    const adminId = (ctx as any).match[1];
+    const admin = await Admin.findById(adminId);
+    if (!admin) {
+      await ctx.answerCbQuery("Admin not found").catch(() => {});
+      return;
+    }
+    admin.status = "approved";
+    await admin.save();
+    await ctx.answerCbQuery("Admin approved!").catch(() => {});
+    await ctx.editMessageText(`✅ Admin *${admin.email}* has been APPROVED.`, { parse_mode: "Markdown" });
+  } catch (err) {
+    console.error("Approve admin error:", err);
+    await ctx.reply("Error approving admin.");
+  }
+});
+
+bot.action(/^reject_adm_(.+)/, async (ctx) => {
+  try {
+    const adminId = (ctx as any).match[1];
+    const admin = await Admin.findById(adminId);
+    if (!admin) {
+      await ctx.answerCbQuery("Admin not found").catch(() => {});
+      return;
+    }
+    admin.status = "rejected";
+    await admin.save();
+    await ctx.answerCbQuery("Admin rejected.").catch(() => {});
+    await ctx.editMessageText(`❌ Admin *${admin.email}* has been REJECTED.`, { parse_mode: "Markdown" });
+  } catch (err) {
+    console.error("Reject admin error:", err);
+    await ctx.reply("Error rejecting admin.");
+  }
+});
+
 // ------------------- ADMIN PANEL BACKEND -------------------
-const JWT_SECRET = process.env.JWT_SECRET || "default_secret";
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "admin123";
+const JWT_SECRET = process.env.JWT_SECRET!;
 
 interface AuthenticatedRequest extends Request {
-  admin?: { authenticated: boolean };
+  admin?: { adminId: string; authenticated: boolean };
 }
 
-const adminAuth = (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
+const adminAuth = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     res.status(401).json({ error: "Unauthorized: Missing token" });
@@ -1136,8 +1217,13 @@ const adminAuth = (req: AuthenticatedRequest, res: Response, next: NextFunction)
   }
   const token = authHeader.split(" ")[1];
   try {
-    const decoded = jwt.verify(token, JWT_SECRET) as { authenticated: boolean };
+    const decoded = jwt.verify(token, JWT_SECRET) as { adminId: string; authenticated: boolean };
     if (decoded && decoded.authenticated) {
+      const admin = await Admin.findById(decoded.adminId);
+      if (!admin || admin.status !== "approved") {
+        res.status(401).json({ error: "Unauthorized: Account not approved or not found" });
+        return;
+      }
       req.admin = decoded;
       next();
     } else {
@@ -1148,17 +1234,40 @@ const adminAuth = (req: AuthenticatedRequest, res: Response, next: NextFunction)
   }
 };
 
-app.post("/api/admin/login", (req: Request, res: Response): void => {
-  const { password } = req.body as { password?: string };
-  if (!password) {
-    res.status(400).json({ error: "Password is required" });
+app.post("/api/admin/login", authLimiter, async (req: Request, res: Response): Promise<void> => {
+  const { email, password } = req.body as { email?: string; password?: string };
+  if (!email || !password) {
+    res.status(400).json({ error: "Email and password are required" });
     return;
   }
-  if (password === ADMIN_PASSWORD) {
-    const token = jwt.sign({ authenticated: true }, JWT_SECRET, { expiresIn: "1d" });
+
+  try {
+    const admin = await Admin.findOne({ email: email.toLowerCase() });
+    if (!admin) {
+      res.status(401).json({ error: "Invalid credentials" });
+      return;
+    }
+
+    if (admin.status === "pending") {
+      res.status(401).json({ error: "Your account is awaiting approval by an administrator." });
+      return;
+    }
+    if (admin.status === "rejected") {
+      res.status(401).json({ error: "Your registration request was rejected." });
+      return;
+    }
+
+    const isMatch = await bcrypt.compare(password, admin.password);
+    if (!isMatch) {
+      res.status(401).json({ error: "Invalid credentials" });
+      return;
+    }
+
+    const token = jwt.sign({ adminId: admin._id, authenticated: true }, JWT_SECRET, { expiresIn: "1d" });
     res.json({ success: true, token });
-  } else {
-    res.status(401).json({ error: "Invalid password" });
+  } catch (err) {
+    console.error("Admin login error:", err);
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -1555,8 +1664,53 @@ app.delete("/api/admin/breaks/:id", adminAuth, async (req: Request, res: Respons
   }
 });
 
+app.post("/api/admin/register", authLimiter, async (req: Request, res: Response): Promise<void> => {
+  const { email, password } = req.body as { email?: string; password?: string };
+  if (!email || !password) {
+    res.status(400).json({ error: "Email and password are required" });
+    return;
+  }
+
+  try {
+    const existing = await Admin.findOne({ email: email.toLowerCase() });
+    if (existing) {
+      res.status(400).json({ error: "User already exists" });
+      return;
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+    const newAdmin = await Admin.create({
+      email: email.toLowerCase(),
+      password: hashedPassword,
+      status: "pending",
+    });
+
+    await bot.telegram.sendMessage(
+      process.env.ADMIN_TG_ID!,
+      `🆕 *Request for Admin Registration*\n\n` +
+      `📧 *Email:* ${newAdmin.email}\n` +
+      `🆔 *ID:* ${newAdmin._id}\n\n` +
+      `Please approve or reject this request.`,
+      {
+        parse_mode: "Markdown",
+        ...Markup.inlineKeyboard([
+          [
+            Markup.button.callback("✅ Approve", `approve_adm_${newAdmin._id}`),
+            Markup.button.callback("❌ Reject", `reject_adm_${newAdmin._id}`),
+          ],
+        ]),
+      }
+    );
+
+    res.json({ success: true, message: "Registration request sent. Please wait for administrator approval." });
+  } catch (err) {
+    console.error("Admin registration error:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
 // ------------------- API: CLIENT PORTAL & OTP -------------------
-app.post("/api/auth/send-code", async (req: Request, res: Response): Promise<void> => {
+app.post("/api/auth/send-code", authLimiter, async (req: Request, res: Response): Promise<void> => {
   const { phone } = req.body as { phone: string };
   if (!phone) {
     res.status(400).json({ error: "Phone number is required" });
@@ -1594,10 +1748,9 @@ app.post("/api/auth/send-code", async (req: Request, res: Response): Promise<voi
     res.json({
       success: true,
       sentToTg,
-      demoCode: sentToTg ? undefined : code,
       message: sentToTg 
         ? "Код отправлен в ваш Telegram-бот." 
-        : "Код сгенерирован (для теста выведен на экран, так как Telegram-бот не подключен)."
+        : "Код сгенерирован. Пожалуйста, проверьте способ получения (в рабочей версии это SMS или Telegram)."
     });
   } catch (err) {
     console.error("OTP generation error:", err);
@@ -1605,7 +1758,7 @@ app.post("/api/auth/send-code", async (req: Request, res: Response): Promise<voi
   }
 });
 
-app.post("/api/auth/verify-code", async (req: Request, res: Response): Promise<void> => {
+app.post("/api/auth/verify-code", authLimiter, async (req: Request, res: Response): Promise<void> => {
   const { phone, code } = req.body as { phone: string; code: string };
   if (!phone || !code) {
     res.status(400).json({ error: "Phone and code are required" });
@@ -1641,11 +1794,10 @@ app.get("/api/client/appointments", clientAuth, async (req: ClientAuthenticatedR
     return;
   }
   try {
-    const cleanPhone = phone.replace(/[^\d]/g, "");
-    const regex = new RegExp(cleanPhone.split("").join("[^\\d]?"));
+    const cleanPhone = normalizePhone(phone);
     
     const appointments = await Appointment.find({
-      customerPhone: { $regex: regex }
+      customerPhone: cleanPhone
     }).populate("masterId", "name role").sort({ date: -1, exactTime: -1 });
 
     res.json({ appointments });
