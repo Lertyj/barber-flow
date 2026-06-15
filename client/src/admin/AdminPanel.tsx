@@ -71,7 +71,10 @@ const formatLocalDate = (date: Date): string => {
 
 const AdminPanel: React.FC = () => {
   const [token, setToken] = useState<string | null>(localStorage.getItem("admin_token"));
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [isRegistering, setIsRegistering] = useState(false);
+  const [successMsg, setSuccessMsg] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -173,18 +176,45 @@ const AdminPanel: React.FC = () => {
     e.preventDefault();
     setLoading(true);
     setError("");
+    setSuccessMsg("");
     try {
       const res = await fetch(`${API_URL}/api/admin/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({ email, password }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.token) {
         localStorage.setItem("admin_token", data.token);
         setToken(data.token);
       } else {
-        setError(data.error || "Неверный пароль.");
+        setError(data.error || "Ошибка входа.");
+      }
+    } catch (err) {
+      console.error(err);
+      setError("Ошибка подключения.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError("");
+    setSuccessMsg("");
+    try {
+      const res = await fetch(`${API_URL}/api/admin/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setSuccessMsg(data.message || "Запрос на регистрацию отправлен.");
+        setIsRegistering(false);
+      } else {
+        setError(data.error || "Ошибка регистрации.");
       }
     } catch (err) {
       console.error(err);
@@ -729,11 +759,29 @@ const AdminPanel: React.FC = () => {
               {error}
             </div>
           )}
+          {successMsg && (
+            <div className="bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-sm rounded-xl p-3 mb-6 text-center">
+              {successMsg}
+            </div>
+          )}
 
-          <form onSubmit={handleLogin} className="space-y-6">
+          <form onSubmit={isRegistering ? handleRegister : handleLogin} className="space-y-6">
             <div>
               <label className="block text-zinc-400 text-xs font-bold uppercase tracking-wider mb-2">
-                Пароль администратора
+                Email
+              </label>
+              <input
+                type="email"
+                required
+                placeholder="admin@example.com"
+                className="w-full bg-black/40 border border-zinc-800 focus:border-amber-500/60 rounded-xl px-4 py-3 text-white outline-none transition duration-300 focus:ring-2 focus:ring-amber-500/20"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-zinc-400 text-xs font-bold uppercase tracking-wider mb-2">
+                Пароль
               </label>
               <input
                 type="password"
@@ -749,8 +797,21 @@ const AdminPanel: React.FC = () => {
               disabled={loading}
               className="w-full bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-black font-bold py-3.5 rounded-xl transition-all duration-300 uppercase tracking-wider text-xs shadow-lg cursor-pointer flex items-center justify-center"
             >
-              {loading ? "Вход..." : "Войти"}
+              {loading ? "Обработка..." : isRegistering ? "Зарегистрироваться" : "Войти"}
             </button>
+            <div className="text-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsRegistering(!isRegistering);
+                  setError("");
+                  setSuccessMsg("");
+                }}
+                className="text-zinc-500 text-xs hover:text-amber-500 transition underline underline-offset-4"
+              >
+                {isRegistering ? "Уже есть аккаунт? Войти" : "Нет аккаунта? Зарегистрироваться"}
+              </button>
+            </div>
           </form>
         </div>
       </div>
